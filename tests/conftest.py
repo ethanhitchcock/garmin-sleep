@@ -36,6 +36,7 @@ class FakeGarmin:
         self.read_error: Exception | None = None
         self.write_error: Exception | None = None
         self.write_lands = True
+        self.extra_sleep: list[int] = []  # minutes Garmin adds to the next edits
         self.sessions_forgotten = 0
 
     def night(self, day: date) -> Night | None:
@@ -47,6 +48,8 @@ class FakeGarmin:
         self.writes.append((day, window))
         if self.write_lands:
             seconds = int(window.length.total_seconds()) - 600
+            if self.extra_sleep:
+                seconds += self.extra_sleep.pop(0) * 60
             self.nights[day] = Night(window, seconds, 3600, seconds - 9000, 5400, 600, 81)
         if self.write_error:
             raise self.write_error

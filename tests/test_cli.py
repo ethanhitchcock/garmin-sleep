@@ -63,3 +63,13 @@ def test_failed_restore_keeps_the_original_for_another_try(
 def test_manual_test_refuses_last_night(config: Config, garmin: FakeGarmin, store: Store) -> None:
     with pytest.raises(ValueError, match="before today"):
         manual_test(datetime.now(config.timezone).date(), config, garmin, store)
+
+
+def test_manual_test_refuses_a_night_that_would_not_change(
+    config: Config, garmin: FakeGarmin, store: Store
+) -> None:
+    day = datetime.now(config.timezone).date() - timedelta(days=3)
+    garmin.nights[day] = slept("22:30", "06:00", day)
+    with pytest.raises(ValueError, match="would not be changed"):
+        manual_test(day, config, garmin, store)
+    assert not garmin.writes

@@ -77,7 +77,11 @@ def manual_test(day: date, config: Config, garmin: SleepSource, store: Store) ->
     before = garmin.night(day)
     if before is None:
         raise ValueError(f"Garmin has no sleep for {day}")
-    target = target_window(before.window, day, config.start_time, config.extra, config.timezone)
+    if before.sleep_seconds is None:
+        raise ValueError(f"Garmin has not worked out the time asleep for {day}")
+    target = target_window(before.window, before.sleep_seconds, day, config.goals, config.timezone)
+    if target.matches(before.window):
+        raise ValueError(f"{day} would not be changed; choose another night")
 
     print(f"Now:      {_describe(before, config)}")
     print(f"Change to {describe_window(target, config.timezone)}, then put it back.")

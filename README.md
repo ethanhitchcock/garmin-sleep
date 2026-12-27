@@ -2,16 +2,22 @@
 
 Notices each new night of sleep in Garmin Connect, edits it once, and records whether the edit lasts. It runs until you stop it.
 
-It checks Garmin every 5 minutes from 04:00 to 11:00. As soon as a night appears:
+It checks Garmin every 5 minutes from 04:00 to 11:00. As soon as a night appears, it edits the night to meet two goals:
 
-- **Start** moves to 22:30.
-- **End** stays at your real wake time, unless the night would then be less than 5 minutes longer than the original. In that case the end moves later to make up the difference.
+- **Bedtime** between 22:00 and 23:00.
+- **Time asleep** between 7 and 8 hours.
 
-| Garmin recorded | Becomes | Why |
-| --- | --- | --- |
-| 23:30 to 06:00 | 22:30 to 06:00 | Late night: the real wake time stays |
-| 22:33 to 06:00 | 22:30 to 06:02 | 3 minutes at the start, 2 at the end |
-| 21:45 to 05:30 | 22:30 to 06:20 | Early night: the time cut from the start goes on the end |
+A night that already meets both goals is left alone. Otherwise the bedtime moves and the real wake time stays. Only when no bedtime can meet both goals does the wake time move too, just far enough to land 5 minutes inside the nearer sleep limit.
+
+| Garmin recorded | Asleep | Becomes | Asleep | Why |
+| --- | --- | --- | --- | --- |
+| 22:40 to 06:30 | 7h30 | no change | 7h30 | Already meets both goals |
+| 23:30 to 06:30 | 6h40 | 22:35 to 06:30 | 7h35 | Late night: starts earlier |
+| 21:00 to 08:30 | 9h00 | 22:30 to 08:30 | 7h30 | Early night: starts later |
+| 23:20 to 09:00 | 8h20 | 23:00 to 08:15 | 7h55 | Woke too late for both: wakes earlier |
+| 23:30 to 04:30 | 4h40 | 22:00 to 05:25 | 7h05 | Woke too early for both: wakes later |
+
+The goals are settings in `.env`. The new times assume that time asleep changes by as much as the night's length does. Garmin sometimes disagrees, mostly when the wake time moves earlier, so the result is read back and corrected up to twice.
 
 It looks again after 15 minutes, 1 hour, 6 hours and 24 hours. If Garmin has put the original times back, that is recorded and emailed to you, but the edit is not made again.
 
@@ -44,7 +50,7 @@ You need Docker with Compose. Check with `docker compose version`; if that fails
    docker compose run --rm app login
    ```
 
-4. Run the manual test on a night from at least two days ago. It edits the night, checks it, and puts it back. No other night is edited until this passes.
+4. Run the manual test on a night from at least two days ago that misses one of the goals. It edits the night, checks it, and puts it back. No other night is edited until this passes.
 
    ```sh
    docker compose run --rm app manual-test 2027-01-10

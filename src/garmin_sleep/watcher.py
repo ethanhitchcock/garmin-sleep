@@ -9,7 +9,7 @@ from .config import Config
 from .garmin import GarminError, LoginNeeded, RateLimited
 from .report import describe_window, duration
 from .sleep import Night, Window, target_window
-from .store import OPEN, NightRow, Store
+from .store import OPEN, NightRow, Store, window_from_text, window_to_text
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +125,11 @@ class Watcher:
         if row.status == "editing":
             self._resume_edit(row, night, now)
             return
-        if row.original is None or not row.original.matches(night.window):
+        if (
+            row.original is None
+            or not row.original.matches(night.window)
+            or row.original_sleep_seconds != night.sleep_seconds
+        ):
             log.info("%s: Garmin has %s", day, describe_window(night.window, config.timezone))
             self._store.record_original(day, night, now)
             row = self._row(day)
@@ -136,12 +140,19 @@ class Watcher:
         assert row.original
         if row.original.length < config.shortest_night:
             return  # probably only part of the night so far
+        if row.original_sleep_seconds is None:
+            return  # Garmin is still working out the time asleep
         try:
             target = target_window(
-                row.original, row.day, config.start_time, config.extra, config.timezone
+                row.original, row.original_sleep_seconds, row.day, config.goals, config.timezone
             )
         except ValueError as e:
             self._close(row.day, "skipped", str(e))
+            return
+        if target.matches(row.original):
+            window = describe_window(row.original, config.timezone)
+            asleep = duration(row.original_sleep_seconds)
+            self._close(row.day, "kept", f"{window}, asleep {asleep}: it already meets both goals")
             return
         if target.end > now:
             log.info("%s: waiting, the new wake time is still in the future", row.day)
@@ -154,14 +165,46 @@ class Watcher:
         self._garmin.set_window(row.day, target)
         night = self._garmin.night(row.day)
         if night and night.window.matches(target):
+            self._landed(row.day, night, now)
+
+    def _landed(self, day: date, night: Night, now: datetime) -> None:
+        """The edit is in place. Correct it if Garmin's time asleep is not what was expected."""
+        row = self._row(day)
+        target = self._correction(row, night, now)
+        if target is None:
+            self._store.clear_fact(f"previous:{day}")
             self._finish(row, night, now)
+            return
+        log.info("%s: asleep %s, correcting", day, duration(night.sleep_seconds))
+        self._store.set_fact(f"previous:{day}", window_to_text(night.window))
+        self._attempt(row, target, now)
+
+    def _correction(self, row: NightRow, night: Night, now: datetime) -> Window | None:
+        """A better window, worked out from what Garmin has now. None when there isn't one.
+
+        Cutting the end of a night can remove time awake, which leaves more sleep than expected.
+        """
+        config = self._config
+        if night.sleep_seconds is None or row.attempts >= config.max_attempts:
+            return None
+        if not config.goals.missed(night.window, night.sleep_seconds, row.day, config.timezone):
+            return None
+        try:
+            target = target_window(
+                night.window, night.sleep_seconds, row.day, config.goals, config.timezone
+            )
+        except ValueError:
+            return None
+        return None if target.matches(night.window) or target.end > now else target
 
     def _resume_edit(self, row: NightRow, night: Night, now: datetime) -> None:
         """An edit was sent but not confirmed. Look at what Garmin has now."""
         assert row.original and row.target
+        saved = self._store.fact(f"previous:{row.day}")
+        before = window_from_text(saved) if saved else row.original
         if night.window.matches(row.target):
-            self._finish(row, night, now)
-        elif not night.window.matches(row.original):
+            self._landed(row.day, night, now)
+        elif not night.window.matches(before):
             window = describe_window(night.window, self._config.timezone)
             self._close(row.day, "failed", f"Garmin has an unexpected window: {window}")
         elif row.attempts < self._config.max_attempts:
@@ -173,12 +216,14 @@ class Watcher:
         assert row.original
         self._store.finish_edit(row.day, night, now, LATER_READINGS)
         tz = self._config.timezone
+        missed = self._config.goals.missed(night.window, night.sleep_seconds, row.day, tz)
         self._mailer.send(
             f"Garmin sleep: {row.day} edited",
             f"Before: {describe_window(row.original, tz)}, "
             f"asleep {duration(row.original_sleep_seconds)}\n"
             f"After: {describe_window(night.window, tz)}, "
-            f"asleep {duration(night.sleep_seconds)}\n",
+            f"asleep {duration(night.sleep_seconds)}\n"
+            f"Goals missed: {', '.join(missed) or 'none'}\n",
         )
 
     def _close(self, day: date, status: str, note: str) -> None:

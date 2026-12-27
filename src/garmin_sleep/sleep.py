@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 # Garmin may round timestamps, so windows this close count as the same.
 TOLERANCE = timedelta(seconds=60)
+# How far inside a sleep limit to land when the wake time has to move.
+MARGIN = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,39 @@ class Window:
 
     def matches(self, other: "Window") -> bool:
         return abs(self.start - other.start) <= TOLERANCE and abs(self.end - other.end) <= TOLERANCE
+
+
+@dataclass(frozen=True)
+class Goals:
+    """Fall asleep between two clock times, and sleep for between two durations."""
+
+    bed_from: time
+    bed_to: time
+    sleep_min: timedelta
+    sleep_max: timedelta
+
+    def bedtimes(self, wake_day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+        """The earliest and latest bedtime for the night that ends on ``wake_day``."""
+
+        def at(clock: time) -> datetime:
+            evening = wake_day if clock < time(12) else wake_day - timedelta(days=1)
+            return datetime.combine(evening, clock, tz).astimezone(UTC)
+
+        return at(self.bed_from), at(self.bed_to)
+
+    def missed(
+        self, window: Window, sleep_seconds: int | None, wake_day: date, tz: ZoneInfo
+    ) -> list[str]:
+        """Which goals a night misses. Empty when it meets both."""
+        bed_from, bed_to = self.bedtimes(wake_day, tz)
+        missed = []
+        if not bed_from <= window.start <= bed_to:
+            missed.append("bedtime")
+        if sleep_seconds is None or not (
+            self.sleep_min <= timedelta(seconds=sleep_seconds) <= self.sleep_max
+        ):
+            missed.append("time asleep")
+        return missed
 
 
 @dataclass(frozen=True)
@@ -55,21 +90,39 @@ def parse_night(payload: Any) -> Night | None:
 
 
 def target_window(
-    original: Window, wake_day: date, start_time: time, extra: timedelta, tz: ZoneInfo
+    original: Window, sleep_seconds: int, wake_day: date, goals: Goals, tz: ZoneInfo
 ) -> Window:
-    """Start at the fixed bedtime, never cut off the real wake time, add at least ``extra``.
+    """Move the start so the night meets both goals, and the wake time only if that can't.
 
-    Moving the start usually adds enough time by itself, and then the wake time stays as it
-    was. Otherwise the end moves later to make up the rest. Always worked out from the
-    original window, so repeating it never adds more time.
+    Garmin changes time asleep by as much as the night's length changes, so the time not
+    slept is taken as fixed. Returns the original when it already meets both goals. When no
+    start can meet both, the wake time moves just far enough to reach the nearer sleep limit.
     """
-    evening = wake_day if start_time < time(12) else wake_day - timedelta(days=1)
-    start = datetime.combine(evening, start_time, tz).astimezone(UTC)
-    target = Window(start, max(original.end, start + original.length + extra))
-    if target.end.astimezone(tz).date() != wake_day:
-        raise ValueError(f"the new window would not end on {wake_day}")
-    if target.length >= timedelta(hours=24):
-        raise ValueError("the new window would be 24 hours or longer")
+    if original.end.astimezone(tz).date() != wake_day:
+        raise ValueError(f"the night does not end on {wake_day}")
+    not_slept = original.length - timedelta(seconds=sleep_seconds)
+    bed_from, bed_to = goals.bedtimes(wake_day, tz)
+    earliest = original.end - not_slept - goals.sleep_max
+    latest = original.end - not_slept - goals.sleep_min
+
+    low, high = max(bed_from, earliest), min(bed_to, latest)
+    if low <= original.start <= high:
+        return original
+    if low <= high:
+        start = low + (high - low) / 2  # the middle leaves the most room on both sides
+        end = original.end
+    else:
+        margin = min(MARGIN, (goals.sleep_max - goals.sleep_min) / 2)
+        if latest < bed_from:  # woke too early, so wake later
+            start, asleep = bed_from, goals.sleep_min + margin
+        else:  # woke too late, so wake earlier
+            start, asleep = bed_to, goals.sleep_max - margin
+        end = (start + not_slept + asleep).replace(second=0, microsecond=0)
+        if end.astimezone(tz).date() != wake_day:
+            raise ValueError(f"the new window would not end on {wake_day}")
+    target = Window(start.replace(second=0, microsecond=0), end)
+    if not timedelta(0) < target.length < timedelta(hours=24):
+        raise ValueError("the new window would not be a valid night")
     return target
 
 
